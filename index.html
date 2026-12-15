@@ -151,6 +151,10 @@
     .followup-text {
       flex: 1; font-size: 14px; color: #5a3e00; line-height: 1.5;
     }
+    .followup-text.by-adam { color:#1565c0; }
+    .wk-add-row { display:flex; gap:8px; margin-top:10px; }
+    .wk-add-input { flex:1; min-width:0; padding:10px 12px; border:1px solid #ddd; border-radius:10px; font-size:15px; font-family:inherit; direction:rtl; }
+    .wk-add-btn { padding:10px 14px; border:none; border-radius:10px; background:#BA7517; color:#fff; font-size:14px; font-weight:700; font-family:inherit; cursor:pointer; flex-shrink:0; }
     .followup-item.done .followup-text {
       text-decoration: line-through; color: #999;
     }
@@ -636,7 +640,7 @@ function renderInst() {
 
   const row = (checked, onchange, text) => `<div class="followup-item ${checked?'done':''}">
       <input type="checkbox" class="followup-check" ${checked?'checked':''} onchange="${onchange}">
-      <span class="followup-text">${esc(text)}</span>
+      <span class="followup-text ${String(text||'').startsWith(ADAM_TAG)?'by-adam':''}">${esc(text)}</span>
     </div>`;
 
   let html = '';
@@ -665,18 +669,24 @@ function renderInst() {
     ${equipBody}
   </div>`;
 
-  // ===== 2. רהיטים עם השלמות — חלוניות מכווצות, עיגול כתום אם נשאר משהו =====
-  const withItems = spaces.filter(s => (followup[s.id] || []).length > 0);
+  // ===== 2. כל הרהיטים — חלוניות מכווצות, עיגול כתום אם נשאר משהו. העובד יכול להוסיף השלמות =====
+  const withItems = spaces.slice();
   const openOf = s => (followup[s.id] || []).filter(x => !x.done).length;
-  withItems.sort((a, b) => (openOf(b) > 0) - (openOf(a) > 0)); // פתוחים קודם
+  const rank = s => openOf(s) > 0 ? 0 : ((followup[s.id] || []).length ? 1 : 2);
+  withItems.sort((a, b) => rank(a) - rank(b)); // פתוחים קודם, אחר כך גמורים, אחר כך ריקים
 
   html += withItems.map(s => {
-    const items = followup[s.id];
+    const items = followup[s.id] || [];
     const open = openOf(s);
     const isOpen = instOpenPanels.has(currentProjectId + ':' + s.id);
     const order = items.map((_, i) => i).sort((a, b) => items[a].done - items[b].done);
     const body = isOpen
-      ? '<div style="margin-top:8px">' + order.map(i => row(items[i].done, `toggleFollowup('${proj.id}','${s.id}',${i},this.checked)`, items[i].text)).join('') + '</div>'
+      ? '<div style="margin-top:8px">' + order.map(i => row(items[i].done, `toggleFollowup('${proj.id}','${s.id}',${i},this.checked)`, items[i].text)).join('') +
+        `<div class="wk-add-row">
+          <input class="wk-add-input" id="wk-add-${s.id}" type="text" placeholder="מה צריך / חסר..."
+            onkeydown="if(event.key==='Enter')addFollowup('${proj.id}','${s.id}')">
+          <button class="wk-add-btn" onclick="addFollowup('${proj.id}','${s.id}')">+ הוסף</button>
+        </div></div>`
       : '';
     return `<div class="furn-card ${open>0?'has-open':''}">
       <div class="furn-header fold-head" onclick="toggleInstPanel('${s.id}')">
@@ -685,7 +695,7 @@ function renderInst() {
           <div class="furn-name"><span class="inst-dot ${open>0?'open':'done'}"></span>${esc(s.name)}</div>
         </div>
         <div style="font-size:13px;font-weight:700;display:flex;align-items:center;color:${open>0?'#BA7517':'#43a047'}">
-          ${open>0 ? open + ' פתוח' : '✓'}
+          ${open>0 ? open + ' פתוח' : (items.length ? '✓' : '<span style="color:#aaa;font-weight:400">+ הוסף</span>')}
           <span class="fold-arrow ${isOpen?'open':''}">◀</span>
         </div>
       </div>
@@ -694,10 +704,30 @@ function renderInst() {
   }).join('');
 
   if (!withItems.length) {
-    html += '<div class="no-data">אין השלמות בשטח לפרויקט זה</div>';
+    html += '<div class="no-data">אין רהיטים בפרויקט זה</div>';
   }
 
   container.innerHTML = html;
+}
+
+// הוספת השלמה ע"י העובד — מסומנת "(אדם)" בתחילת השורה כדי להבדיל ממה שאייל רשם
+const ADAM_TAG = '(אדם)';
+async function addFollowup(projectId, spaceId) {
+  const inp = document.getElementById('wk-add-' + spaceId);
+  const text = (inp && inp.value || '').trim();
+  if (!text) return;
+  inp.value = '';
+  // טוען את המצב העדכני לפני שמירה, כדי לא לדרוס דברים שאייל הוסיף בינתיים
+  await loadInstallations();
+  if (!instData[projectId]) instData[projectId] = { fixed: {}, special: [], followup: {} };
+  const d = instData[projectId];
+  if (!d.followup || Array.isArray(d.followup)) d.followup = {};
+  if (!d.followup[spaceId]) d.followup[spaceId] = [];
+  d.followup[spaceId].push({ text: ADAM_TAG + ' ' + text, done: false, by: 'adam' });
+  instOpenPanels.add(projectId + ':' + spaceId);
+  renderInst();
+  const r = await api({ action: 'updateInstallation', projectId, data: d });
+  showSnack(r.success ? '✓ נוסף' : '⚠ שגיאה בשמירה');
 }
 
 // סימון השלמה בשטח (הפונקציה הייתה חסרה — הסימונים לא נשמרו)
@@ -735,7 +765,7 @@ async function toggleSpecial(projectId, idx, isDone) {
 async function registerSW() {
   if (!('serviceWorker' in navigator)) return;
   try {
-    await navigator.serviceWorker.register('/nagaria-worker/sw.js?v=4');
+    await navigator.serviceWorker.register('/nagaria-worker/sw.js?v=5');
   } catch (e) {
     console.error('SW registration failed:', e.message);
   }
